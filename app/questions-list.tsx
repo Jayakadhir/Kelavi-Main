@@ -21,8 +21,10 @@ export default function QuestionsList({
   const [query, setQuery] = useState("");
   const [hasMore, setHasMore] = useState(initialHasMore);
   const [loading, setLoading] = useState(false);
+  const [improving, setImproving] = useState(false);
 
   const [hydrated, setHydrated] = useState(false);
+  // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => setHydrated(true), []);
 
   // Debounced search: wait 300ms after typing stops; each keystroke cancels
@@ -41,40 +43,111 @@ export default function QuestionsList({
     return () => clearTimeout(id); // cancel the pending timer on each keystroke
   }, [query]);
 
-  async function submit() {
+  async function improveQuestion() {
     if (!draft.trim()) return;
 
+    setImproving(true);
+    try {
+      const res = await fetch("/api/questions/improve", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ question: draft }),
+      });
+
+      if (!res.ok) {
+        const error = await res.json();
+        alert(error.error || "Failed to improve question");
+        return;
+      }
+
+      const result = await res.json();
+      setDraft(result.improved);
+    } catch (error) {
+      console.error("Improve error:", error);
+      alert("Failed to improve question");
+    } finally {
+      setImproving(false);
+    }
+  }
+
+ async function submit() {
+  if (!draft.trim()) return;
+
+  try {
     const res = await fetch("/api/questions", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ body: draft }),
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ body: draft, author: "Anonymous" }),
     });
+
+    if (!res.ok) {
+      const error = await res.json();
+      alert(error.error || "Failed to create question");
+      return;
+    }
+
     const created = await res.json();
 
     setQuestions((qs) => [{ ...created, votes: 0 }, ...qs]);
     setDraft("");
+  } catch (error) {
+    console.error("Submit error:", error);
+    alert("Something went wrong");
+  }
+}
+
+
+async function upvote(id: string) {
+  const voterId = getVoterId();
+
+  if (!voterId) {
+    console.error("No voter ID found");
+    return;
   }
 
-  async function upvote(id: string) {
-    // optimistic: assume success, update the UI now
-    setQuestions((qs) =>
-      qs.map((q) => (q.id === id ? { ...q, votes: q.votes + 1 } : q))
-    );
+  // Optimistic update
+  setQuestions((qs) =>
+    qs.map((q) => (q.id === id ? { ...q, votes: q.votes + 1 } : q))
+  );
 
+  try {
     const res = await fetch(`/api/questions/${id}/vote`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ voterId: getVoterId() }),
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ voterId }),
     });
 
-    // server said no (already voted) — roll back
+    const result = await res.json();
+
+    console.log("Vote response:", result);
+
     if (!res.ok) {
+      // Roll back optimistic update
       setQuestions((qs) =>
         qs.map((q) => (q.id === id ? { ...q, votes: q.votes - 1 } : q))
       );
-    }
-  }
 
+      if (result.alreadyVoted) {
+        alert("You have already voted for this question");
+      } else {
+        alert(result.error || "Failed to vote");
+      }
+    }
+  } catch (error) {
+    console.error("Vote request failed:", error);
+
+    // Roll back optimistic update
+    setQuestions((qs) =>
+      qs.map((q) => (q.id === id ? { ...q, votes: q.votes - 1 } : q))
+    );
+  }
+}
   async function loadMore() {
     setLoading(true);
     const res = await fetch(`/api/questions?offset=${questions.length}`);
@@ -101,6 +174,13 @@ export default function QuestionsList({
             className="rounded-xl bg-brand px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-brand-strong"
           >
             Ask
+          </button>
+          <button
+            onClick={improveQuestion}
+            disabled={improving}
+            className="rounded-xl border border-brand bg-white px-5 py-2.5 text-sm font-medium text-brand transition-colors hover:bg-brand-soft disabled:opacity-50"
+          >
+            {improving ? "Improving..." : "Improve"}
           </button>
         </div>
       </div>
